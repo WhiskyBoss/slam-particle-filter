@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FastSLAM 粒子濾波 SLAM Particle Filter — 位姿粒子 × 佔據柵格地圖</title>
+<style>
+:root{--bg:#0d1117;--panel:#161d2b;--panel2:#111827;--ink:#e8eefc;--mut:#93a4c7;--acc:#a3e635;--acc2:#fbbf24;--acc3:#38bdf8;--pink:#f472b6;--line:#26324d;--rad:14px}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC","PingFang TC",sans-serif;background:radial-gradient(1000px 500px at 15% -10%,#365314 0,transparent 55%),var(--bg);color:var(--ink);line-height:1.55}
+header{padding:22px 16px 8px;max-width:1180px;margin:0 auto}
+h1{margin:0;font-size:clamp(1.35rem,4.5vw,2.1rem)}
+h1 .en{color:var(--acc);font-size:.62em;display:block;letter-spacing:.14em;text-transform:uppercase}
+.sub{color:var(--mut);max-width:780px;margin:.5em 0 0}
+main{max-width:1180px;margin:0 auto;padding:12px 16px 28px;display:grid;gap:14px}
+.grid{display:grid;gap:14px;grid-template-columns:1fr}
+@media(min-width:980px){.grid{grid-template-columns:290px 1fr}}
+.card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:var(--rad);padding:14px}
+.card h2{margin:0 0 10px;font-size:1rem;color:var(--acc)}
+label{display:block;font-size:.85rem;color:var(--mut);margin:10px 0 3px}
+label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+select,input[type=range]{width:100%}
+select{background:#0b1220;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px}
+input[type=range]{accent-color:var(--acc)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+button{background:#1a2e12;color:var(--ink);border:1px solid #3f6212;border-radius:9px;padding:8px 13px;cursor:pointer;font-size:.9rem}
+button:hover{background:#365314}
+button.primary{background:#4d7c0f;border-color:#a3e635;font-weight:700}
+.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
+.pad button{padding:10px 4px}
+.check{display:flex;align-items:center;gap:8px;color:var(--mut);font-size:.88rem;margin-top:9px}
+.check input{accent-color:var(--acc);width:17px;height:17px}
+.maps{display:grid;gap:14px;grid-template-columns:1fr}
+@media(min-width:760px){.maps{grid-template-columns:1fr 1fr}}
+canvas{width:100%;height:auto;display:block;background:#0a0f1a;border:1px solid var(--line);border-radius:10px}
+.legend{display:flex;gap:13px;flex-wrap:wrap;font-size:.82rem;color:var(--mut);margin-top:8px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+.stat{background:#0b1220;border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.stat .k{font-size:.74rem;color:var(--mut)}
+.stat .v{font-size:1.12rem;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .v small{font-size:.72rem;color:var(--mut);font-weight:400}
+.essbar{height:10px;background:#0b1220;border:1px solid var(--line);border-radius:99px;overflow:hidden;margin-top:6px}
+.essbar i{display:block;height:100%;background:linear-gradient(90deg,#f472b6,#fbbf24,#a3e635);width:100%;transition:width .2s}
+.cols{display:grid;gap:14px;grid-template-columns:1fr}
+@media(min-width:820px){.cols{grid-template-columns:repeat(3,1fr)}}
+.cols p,.note{color:var(--mut);font-size:.9rem;margin:.3em 0}
+code{background:#0b1220;border:1px solid var(--line);border-radius:5px;padding:0 5px;font-size:.86em;color:#d9f99d}
+.tag{display:inline-block;font-size:.72rem;border:1px solid #3f6212;color:#bef264;border-radius:99px;padding:1px 8px;margin-left:6px;vertical-align:2px}
+footer{max-width:1180px;margin:0 auto;padding:0 16px 30px;color:var(--mut);font-size:.82rem}
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="en">SLAM Particle Filter · FastSLAM</span>粒子濾波 SLAM 實驗室</h1>
+  <p class="sub">機器人在未知房間裡邊走邊建圖：每個粒子是一條「可能的位姿軌跡＋自己的一張佔據柵格地圖」。光達掃描配準決定粒子權重，有效樣本數（ESS）太低就重採樣——親眼看權重退化與地圖一致性如何互相拉扯。<span class="tag">教學模型</span></p>
+</header>
+<main>
+  <div class="grid">
+    <section class="card" aria-label="控制面板">
+      <h2>⚙️ FastSLAM 設定</h2>
+      <label for="nSel">粒子數（改動後重置）</label>
+      <select id="nSel">
+        <option value="30">30（快、易退化）</option>
+        <option value="60" selected>60（預設）</option>
+        <option value="120">120（穩、較吃效能）</option>
+      </select>
+      <label for="beamSel">光達光束數</label>
+      <select id="beamSel">
+        <option value="12">12 束</option>
+        <option value="24" selected>24 束</option>
+        <option value="36">36 束</option>
+      </select>
+      <label for="motionRange">里程計雜訊倍率<b id="motionVal"></b></label>
+      <input type="range" id="motionRange" min="0" max="4" step="0.25" value="1">
+      <label for="lidarRange">光達雜訊 σ<b id="lidarVal"></b></label>
+      <input type="range" id="lidarRange" min="0.01" max="0.3" step="0.01" value="0.05">
+      <label for="initRange">初始位姿不確定性<b id="initVal"></b></label>
+      <input type="range" id="initRange" min="0.02" max="1.2" step="0.02" value="0.15">
+      <label for="speedRange">播放速度<b id="speedVal"></b></label>
+      <input type="range" id="speedRange" min="1" max="6" step="1" value="2">
+      <label class="check"><input type="checkbox" id="autoChk" checked> 自動巡邏（航點導航）</label>
+      <label class="check"><input type="checkbox" id="showBeams" checked> 顯示光達光束</label>
+      <div class="pad" aria-label="手動駕駛">
+        <span></span><button id="fwdBtn">▲ 前進</button><span></span>
+        <button id="leftBtn">◀ 左轉</button><button id="stopBtn">■ 停止</button><button id="rightBtn">右轉 ▶</button>
+      </div>
+      <div class="row">
+        <button id="pauseBtn" class="primary">⏸ 暫停</button>
+        <button id="stepBtn">單步 ▸</button>
+        <button id="kidnapBtn">🌀 綁架機器人</button>
+        <button id="resetBtn">↺ 重置</button>
+      </div>
+      <p class="note">試試：把里程計雜訊拉到 ×4、粒子降到 30，ESS 會頻繁崩落；按「綁架」把機器人瞬移 1.2 m，看粒子雲要多久才重新收斂（或跟丟）。鍵盤方向鍵也可駕駛。</p>
+      <label>ESS / 粒子數（低於 50% 觸發重採樣）</label>
+      <div class="essbar"><i id="essFill"></i></div>
+    </section>
+    <div class="maps">
+      <section class="card" aria-label="真實世界">
+        <h2>🗺️ 真實世界＋粒子雲 <span class="tag">示意場景</span></h2>
+        <canvas id="worldView" width="520" height="400"></canvas>
+        <div class="legend">
+          <span><span class="dot" style="background:#fbbf24"></span>機器人真值</span>
+          <span><span class="dot" style="background:#38bdf8"></span>粒子位姿</span>
+          <span><span class="dot" style="background:#f472b6"></span>加權平均估計</span>
+        </div>
+      </section>
+      <section class="card" aria-label="估計地圖">
+        <h2>🧱 最佳粒子佔據柵格地圖</h2>
+        <canvas id="mapView" width="520" height="400"></canvas>
+        <div class="legend">
+          <span>亮＝佔據</span><span>暗藍＝空曠</span><span>灰＝未知</span>
+          <span><span class="dot" style="background:#a3e635"></span>該粒子位姿</span>
+        </div>
+      </section>
+    </div>
+  </div>
+  <section class="stats" aria-label="統計">
+    <div class="stat"><div class="k">步數 / 時間</div><div class="v" id="stStep">0</div></div>
+    <div class="stat"><div class="k">位姿誤差（加權平均）</div><div class="v" id="stErr">—</div></div>
+    <div class="stat"><div class="k">航向誤差</div><div class="v" id="stHerr">—</div></div>
+    <div class="stat"><div class="k">ESS 有效樣本數</div><div class="v" id="stEss">—</div></div>
+    <div class="stat"><div class="k">最大粒子權重</div><div class="v" id="stWmax">—</div></div>
+    <div class="stat"><div class="k">重採樣次數</div><div class="v" id="stResample">0</div></div>
+    <div class="stat"><div class="k">地圖已知格比例</div><div class="v" id="stKnown">—</div></div>
+    <div class="stat"><div class="k">地圖平均熵（bits）</div><div class="v" id="stEntropy">—</div></div>
+  </section>
+  <div class="cols">
+    <section class="card"><h2>FastSLAM 分解</h2>
+      <p>聯合後驗分解為「軌跡 × 地圖」：粒子只採樣位姿軌跡，每個粒子再以解析方式（log-odds 佔據柵格）維護自己的地圖 <code>p(m | x¹ᵗ, z¹ᵗ)</code>。粒子越多，地圖假設越豐富，但每張地圖都要深拷貝，成本線性上升。</p></section>
+    <section class="card"><h2>掃描配準權重</h2>
+      <p>新掃描進來時，先在粒子舊地圖上 raycast 預測每束距離 <code>ẑ</code>，以高斯＋均勻混合似然 <code>p(z|x,m)</code> 評分；並採 GMapping 風格的簡化 scan-match proposal——座標下降把每顆粒子拉到與掃描一致的位姿再 tempered 加權，否則窄粒子雲靠選擇無法糾正漂移。之後才把掃描寫入該粒子地圖（端點 +1.1、沿途 −0.15 log-odds）。</p></section>
+    <section class="card"><h2>權重退化與重採樣</h2>
+      <p>權重會逐漸集中到少數粒子（退化）。以 <code>ESS = 1/Σw²</code> 監測，低於 N/2 時做系統性重採樣：複製高權重粒子（含整張地圖）、淘汰低權重者。太頻繁會喪失多樣性（粒子貧化），太少則跟丟；本頁重採樣後加微小 roughening 抖動恢復多樣性，加權時隔束取樣並放寬似然 σ，避免單步似然過尖。</p></section>
+  </div>
+</main>
+<footer>
+  <p>免責聲明：本站為非營利教育用途之教學模型與示意模擬，場景、感測器與雜訊參數皆為範例設定，不代表任何真實 SLAM 系統之性能，亦不構成機器人、導航或安全相關建議。所有計算皆在本機瀏覽器完成，不蒐集任何資料。</p>
+</footer>
+<script>
+"use strict";
+/* ---------- RNG ---------- */
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function makeGauss(rng){let spare=null;return function(){if(spare!==null){const v=spare;spare=null;return v;}let u=0,v=0,s=0;do{u=rng()*2-1;v=rng()*2-1;s=u*u+v*v;}while(s>=1||s===0);const m=Math.sqrt(-2*Math.log(s)/s);spare=v*m;return u*m;};}
+function wrapAngle(a){while(a>Math.PI)a-=2*Math.PI;while(a<=-Math.PI)a+=2*Math.PI;return a;}
+/* ---------- world ---------- */
+const GW=64,GH=48,CELL=0.25,WORLD_W=GW*CELL,WORLD_H=GH*CELL,MAX_RANGE=6;
+function buildTrueMap(){
+  const occ=new Uint8Array(GW*GH);
+  function rect(x0,y0,x1,y1){
+    const i0=Math.max(0,Math.floor(x0/CELL)),i1=Math.min(GW-1,Math.floor(x1/CELL));
+    const j0=Math.max(0,Math.floor(y0/CELL)),j1=Math.min(GH-1,Math.floor(y1/CELL));
+    for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++)occ[j*GW+i]=1;
+  }
+  rect(0,0,WORLD_W,CELL);rect(0,WORLD_H-CELL,WORLD_W,WORLD_H);
+  rect(0,0,CELL,WORLD_H);rect(WORLD_W-CELL,0,WORLD_W,WORLD_H);
+  /* vertical wall x=8 with two doors */
+  rect(7.875,0,8.125,2.75);rect(7.875,3.75,8.125,8.75);rect(7.875,9.75,8.125,12);
+  /* obstacles */
+  rect(3,8,4.5,9.5);rect(11,4.5,12.5,5.7);rect(11.8,8.5,13.4,9.2);rect(2.5,3,3.2,5);rect(5.2,5.6,6.4,6.3);rect(10,6.2,10.8,7.0);rect(12.6,5.0,13.3,5.7);rect(9.5,10,10.3,10.8);rect(14.6,6.4,15.2,7.1);rect(4.8,10.2,5.6,11);
+  return occ;
+}
+const TRUE_MAP=buildTrueMap();
+function cellIndex(x,y){const i=Math.floor(x/CELL),j=Math.floor(y/CELL);if(i<0||j<0||i>=GW||j>=GH)return -1;return j*GW+i;}
+/* DDA raycast on a grid; isOccupied(idx)->bool */
+function raycast(isOccupied,x,y,angle,maxRange){
+  const dx=Math.cos(angle),dy=Math.sin(angle);
+  let i=Math.floor(x/CELL),j=Math.floor(y/CELL);
+  const stepI=dx>0?1:-1,stepJ=dy>0?1:-1;
+  const tDeltaI=Math.abs(CELL/(dx||1e-12)),tDeltaJ=Math.abs(CELL/(dy||1e-12));
+  let tMaxI=dx!==0?(((dx>0?(i+1)*CELL-x:x-i*CELL))/Math.abs(dx)):Infinity;
+  let tMaxJ=dy!==0?(((dy>0?(j+1)*CELL-y:y-j*CELL))/Math.abs(dy)):Infinity;
+  let t=0;
+  for(let guard=0;guard<512;guard++){
+    if(i<0||j<0||i>=GW||j>=GH)return maxRange;
+    if(isOccupied(j*GW+i))return Math.min(t,maxRange);
+    if(tMaxI<tMaxJ){t=tMaxI;tMaxI+=tDeltaI;i+=stepI;}
+    else{t=tMaxJ;tMaxJ+=tDeltaJ;j+=stepJ;}
+    if(t>maxRange)return maxRange;
+  }
+  return maxRange;
+}
+function raycastTrue(x,y,angle){return raycast(idx=>TRUE_MAP[idx]===1,x,y,angle,MAX_RANGE);}
+function raycastGrid(grid,x,y,angle){
+  /* occupied cell's near face sits ~half a cell before the true wall face
+     that generated the endpoint, so compensate by half a cell */
+  const t=raycast(idx=>grid[idx]>0.5,x,y,angle,MAX_RANGE);
+  return t>=MAX_RANGE?MAX_RANGE:Math.min(MAX_RANGE,t+CELL/2);
+}
+/* ---------- occupancy log-odds ---------- */
+function logOddsToProb(l){return 1-1/(1+Math.exp(l));}
+function probToLogOdds(p){return Math.log(p/(1-p));}
+const L_OCC=1.1,L_FREE=-0.15,L_CLAMP=4;
+function updateGridWithScan(grid,pose,ranges,angles){
+  for(let b=0;b<ranges.length;b++){
+    const a=pose.th+angles[b],z=ranges[b];
+    const hit=z<MAX_RANGE-1e-6;
+    const freeEnd=hit?Math.max(0,z-CELL):z;
+    const steps=Math.max(1,Math.floor(freeEnd/(CELL*0.7)));
+    let lastIdx=-2;
+    for(let s=1;s<=steps;s++){
+      const d=freeEnd*s/steps;
+      const idx=cellIndex(pose.x+Math.cos(a)*d,pose.y+Math.sin(a)*d);
+      if(idx>=0&&idx!==lastIdx){grid[idx]=Math.max(-L_CLAMP,grid[idx]+L_FREE);lastIdx=idx;}
+    }
+    if(hit){
+      const idx=cellIndex(pose.x+Math.cos(a)*z,pose.y+Math.sin(a)*z);
+      if(idx>=0)grid[idx]=Math.min(L_CLAMP,grid[idx]+L_OCC);
+    }
+  }
+  return grid;
+}
+/* scan likelihood of measured ranges given particle pose+map (log) */
+function scanLogLikelihood(grid,pose,ranges,angles,sigma){
+  const s=sigma||0.4;let ll=0;
+  for(let b=0;b<ranges.length;b++){
+    const zp=raycastGrid(grid,pose.x,pose.y,pose.th+angles[b]);
+    const z=ranges[b];
+    if(z>=MAX_RANGE-1e-6&&zp>=MAX_RANGE-1e-6){ll+=Math.log(0.9);continue;}
+    if(z>=MAX_RANGE-1e-6||zp>=MAX_RANGE-1e-6){ll+=Math.log(0.04);continue;}
+    const d=z-zp;
+    const p=0.9*Math.exp(-(d*d)/(2*s*s))/(s*Math.sqrt(2*Math.PI))+0.1/MAX_RANGE;
+    ll+=Math.log(Math.max(p,1e-12));
+  }
+  return ll;
+}
+
+/* Scan-match proposal (GMapping-style, simplified): coordinate-descent on
+   pose to maximise scan likelihood against the particle's own map, so each
+   particle is actively pulled to a scan-consistent pose instead of relying
+   on selection among a narrow motion-sampled cloud. */
+function scanMatchPose(grid,pose,ranges,angles,sigma){
+  let best={x:pose.x,y:pose.y,th:pose.th};
+  let bestLL=scanLogLikelihood(grid,best,ranges,angles,sigma);
+  const scales=[[0.08,0.04],[0.04,0.02],[0.02,0.01],[0.04,0.02],[0.02,0.01]];
+  for(const sc of scales){
+    const moves=[[sc[0],0,0],[-sc[0],0,0],[0,sc[0],0],[0,-sc[0],0],[sc[0],sc[0],0],[sc[0],-sc[0],0],[-sc[0],sc[0],0],[-sc[0],-sc[0],0],[0,0,sc[1]],[0,0,-sc[1]]];
+    for(const m of moves){
+      const cand={x:best.x+m[0],y:best.y+m[1],th:wrapAngle(best.th+m[2])};
+      const ll=scanLogLikelihood(grid,cand,ranges,angles,sigma);
+      if(ll>bestLL){bestLL=ll;best=cand;}
+    }
+  }
+  return {pose:best,ll:bestLL};
+}
+/* ---------- particle filter core ---------- */
+function effectiveSampleSize(weights){
+  let s=0;for(const w of weights)s+=w*w;
+  return s>0?1/s:0;
+}
+function systematicResample(weights,rng){
+  const n=weights.length,indices=new Array(n);
+  const start=(rng?rng():Math.random())/n;
+  let cum=weights[0],i=0;
+  for(let m=0;m<n;m++){
+    const u=start+m/n;
+    while(u>cum&&i<n-1){i++;cum+=weights[i];}
+    indices[m]=i;
+  }
+  return indices;
+}
+function sampleMotion(pose,u,noiseScale,gauss){
+  /* u = odometry in robot frame {dx,dy,dth}; noise grows with motion */
+  const trans=Math.hypot(u.dx,u.dy);
+  const sT=noiseScale*(0.008+0.04*trans),sR=noiseScale*(0.004+0.04*Math.abs(u.dth)+0.012*trans);
+  const dx=u.dx+(gauss?gauss()*sT:0),dy=u.dy+(gauss?gauss()*sT:0),dth=u.dth+(gauss?gauss()*sR:0);
+  const c=Math.cos(pose.th),s=Math.sin(pose.th);
+  return {x:pose.x+c*dx-s*dy,y:pose.y+s*dx+c*dy,th:wrapAngle(pose.th+dth)};
+}
+function normalizeWeights(particles){
+  let sum=0;for(const p of particles)sum+=p.w;
+  if(!(sum>0)||!isFinite(sum)){particles.forEach(p=>p.w=1/particles.length);return;}
+  particles.forEach(p=>p.w/=sum);
+}
+function weightedPose(particles){
+  let x=0,y=0,s=0,c=0;
+  for(const p of particles){x+=p.w*p.x;y+=p.w*p.y;s+=p.w*Math.sin(p.th);c+=p.w*Math.cos(p.th);}
+  return {x:x,y:y,th:Math.atan2(s,c)};
+}
+/* ---------- simulation ---------- */
+const WAYPOINTS=[[6.5,3.25],[10,3.25],[14,3],[14,9.25],[10,9.25],[6.5,9.25],[2,10.2],[2,2]];
+const sim={robot:{x:2,y:2,th:0},particles:[],step:0,t:0,wpIndex:0,running:true,seed:20261214,
+  ess:0,wmax:0,resamples:0,lastScan:null,lastAngles:null,manual:{v:0,w:0,until:0},
+  params:{n:60,beams:24,motionNoise:1,lidarSigma:0.05,initStd:0.15,dt:0.1,auto:true}};
+let rng=mulberry32(sim.seed),gauss=makeGauss(rng);
+function beamAngles(n){const a=[];for(let i=0;i<n;i++)a.push(-Math.PI+2*Math.PI*i/n);return a;}
+function resetSim(seed){
+  if(seed!==undefined)sim.seed=seed;
+  rng=mulberry32(sim.seed);gauss=makeGauss(rng);
+  sim.robot={x:2,y:2,th:0};sim.step=0;sim.t=0;sim.wpIndex=0;sim.resamples=0;
+  sim.manual={v:0,w:0,until:0};
+  const std=sim.params.initStd;
+  sim.particles=[];
+  for(let i=0;i<sim.params.n;i++){
+    sim.particles.push({
+      x:sim.robot.x+gauss()*std,y:sim.robot.y+gauss()*std,
+      th:wrapAngle(sim.robot.th+gauss()*std*0.5),
+      w:1/sim.params.n,grid:new Float32Array(GW*GH)
+    });
+  }
+  sim.ess=sim.params.n;sim.wmax=1/sim.params.n;
+  sim.lastAngles=beamAngles(sim.params.beams);
+  sim.lastScan=takeScan();
+  return sim;
+}
+function takeScan(){
+  const angles=beamAngles(sim.params.beams),ranges=[];
+  for(const a of angles){
+    let z=raycastTrue(sim.robot.x,sim.robot.y,sim.robot.th+a);
+    if(z<MAX_RANGE)z=Math.max(0.05,Math.min(MAX_RANGE,z+gauss()*sim.params.lidarSigma));
+    ranges.push(z);
+  }
+  sim.lastAngles=angles;
+  return ranges;
+}
+function driveCommand(){
+  const dt=sim.params.dt;
+  if(sim.t<sim.manual.until)return {v:sim.manual.v,w:sim.manual.w};
+  if(!sim.params.auto)return {v:0,w:0};
+  const wp=WAYPOINTS[sim.wpIndex];
+  const dx=wp[0]-sim.robot.x,dy=wp[1]-sim.robot.y,dist=Math.hypot(dx,dy);
+  if(dist<0.45){sim.wpIndex=(sim.wpIndex+1)%WAYPOINTS.length;return driveCommand();}
+  const desired=Math.atan2(dy,dx),err=wrapAngle(desired-sim.robot.th);
+  const w=Math.max(-1.1,Math.min(1.1,2.2*err));
+  const v=Math.abs(err)>1.0?0.12:0.75;
+  return {v:v,w:w};
+}
+function resampleParticles(){
+  const weights=sim.particles.map(p=>p.w);
+  const idx=systematicResample(weights,rng);
+  const n=sim.particles.length;
+  sim.particles=idx.map(i=>{
+    const p=sim.particles[i];
+    return {x:p.x+gauss()*0.015,y:p.y+gauss()*0.015,th:wrapAngle(p.th+gauss()*0.008),w:1/n,grid:Float32Array.from(p.grid)};
+  });
+  sim.resamples++;
+  return idx;
+}
+function stepSim(){
+  const dt=sim.params.dt,cmd=driveCommand();
+  /* true motion (unicycle, exact arc) */
+  const th0=sim.robot.th;
+  if(Math.abs(cmd.w)<1e-6){sim.robot.x+=cmd.v*dt*Math.cos(th0);sim.robot.y+=cmd.v*dt*Math.sin(th0);}
+  else{
+    const R=cmd.v/cmd.w,th1=th0+cmd.w*dt;
+    sim.robot.x+=R*(Math.sin(th1)-Math.sin(th0));
+    sim.robot.y-=R*(Math.cos(th1)-Math.cos(th0));
+    sim.robot.th=wrapAngle(th1);
+  }
+  /* odometry in robot frame (what particles get to see) */
+  const u={dx:cmd.v*dt,dy:0,dth:cmd.w*dt};
+  const ranges=takeScan(),angles=sim.lastAngles;
+  sim.lastScan=ranges;
+  /* 1) sample motion  2) weight by scan likelihood vs old map */
+  const likeSigma=0.4;
+  const wRanges=[],wAngles=[];
+  for(let b=0;b<ranges.length;b+=2){wRanges.push(ranges[b]);wAngles.push(angles[b]);}
+  let maxLL=-Infinity;const lls=new Array(sim.particles.length);
+  sim.particles.forEach((p,i)=>{
+    const np=sampleMotion(p,u,sim.params.motionNoise,gauss);
+    const matched=scanMatchPose(p.grid,np,wRanges,wAngles,likeSigma);
+    p.x=matched.pose.x+gauss()*0.01;
+    p.y=matched.pose.y+gauss()*0.01;
+    p.th=wrapAngle(matched.pose.th+gauss()*0.005);
+    lls[i]=matched.ll;
+    if(lls[i]>maxLL)maxLL=lls[i];
+  });
+  /* tempered weights: scan-matched particles already absorbed the scan
+     information in the proposal, so full likelihood weights would
+     over-concentrate (simplified GMapping weight approximation) */
+  sim.particles.forEach((p,i)=>{p.w*=Math.exp((lls[i]-maxLL)/2);});
+  normalizeWeights(sim.particles);
+  sim.ess=effectiveSampleSize(sim.particles.map(p=>p.w));
+  sim.wmax=Math.max.apply(null,sim.particles.map(p=>p.w));
+  /* 3) resample if degenerate  4) update each particle map */
+  if(sim.ess<sim.particles.length/2)resampleParticles();
+  for(const p of sim.particles)updateGridWithScan(p.grid,p,ranges,angles);
+  sim.step++;sim.t+=dt;
+  const est=weightedPose(sim.particles);
+  return {est:est,err:Math.hypot(est.x-sim.robot.x,est.y-sim.robot.y),ess:sim.ess};
+}
+function bestParticle(){
+  const est=weightedPose(sim.particles);let best=sim.particles[0],bd=Infinity;
+  for(const p of sim.particles){const d=(p.x-est.x)*(p.x-est.x)+(p.y-est.y)*(p.y-est.y);if(d<bd){bd=d;best=p;}}
+  return best;
+}
+function mapStats(grid){
+  let known=0,ent=0;
+  for(let i=0;i<grid.length;i++){
+    const l=grid[i];
+    if(Math.abs(l)>0.25)known++;
+    const p=logOddsToProb(l);
+    if(p>1e-9&&p<1-1e-9)ent+=-(p*Math.log2(p)+(1-p)*Math.log2(1-p));
+  }
+  return {knownRatio:known/grid.length,entropy:ent/grid.length};
+}
+function kidnap(){
+  sim.robot.x=Math.min(WORLD_W-1,sim.robot.x+1.2);
+  sim.robot.y=Math.max(1,sim.robot.y-0.8);
+  sim.robot.th=wrapAngle(sim.robot.th+0.7);
+}
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+const worldCanvas=$("worldView"),mapCanvas=$("mapView");
+const wctx=(worldCanvas&&typeof CanvasRenderingContext2D!=="undefined")?worldCanvas.getContext("2d"):null;
+const mctx=(mapCanvas&&typeof CanvasRenderingContext2D!=="undefined")?mapCanvas.getContext("2d"):null;
+function fmt(v,d){return (v===null||v===undefined||!isFinite(v))?"—":v.toFixed(d===undefined?2:d);}
+function syncLabels(){
+  $("motionVal").textContent="×"+fmt(sim.params.motionNoise,2);
+  $("lidarVal").textContent=fmt(sim.params.lidarSigma,2)+" m";
+  $("initVal").textContent="±"+fmt(sim.params.initStd,2)+" m";
+  $("speedVal").textContent=$("speedRange").value+" 步/幀";
+}
+function drawRobot(ctx,X,Y,pose,color,r){
+  ctx.fillStyle=color;ctx.beginPath();ctx.arc(X(pose.x),Y(pose.y),r,0,2*Math.PI);ctx.fill();
+  ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
+  ctx.moveTo(X(pose.x),Y(pose.y));
+  ctx.lineTo(X(pose.x+Math.cos(pose.th)*0.55),Y(pose.y+Math.sin(pose.th)*0.55));ctx.stroke();
+}
+function draw(){
+  const best=bestParticle(),est=weightedPose(sim.particles);
+  if(wctx){
+    const W=worldCanvas.width,H=worldCanvas.height,sx=W/WORLD_W,sy=H/WORLD_H;
+    const X=v=>v*sx,Y=v=>H-v*sy;
+    wctx.clearRect(0,0,W,H);
+    wctx.fillStyle="#334155";
+    for(let j=0;j<GH;j++)for(let i=0;i<GW;i++)if(TRUE_MAP[j*GW+i])wctx.fillRect(i*CELL*sx,H-(j+1)*CELL*sy,CELL*sx+0.5,CELL*sy+0.5);
+    if($("showBeams").checked&&sim.lastScan){
+      wctx.strokeStyle="rgba(251,191,36,.28)";wctx.lineWidth=1;
+      sim.lastScan.forEach((z,b)=>{
+        const a=sim.robot.th+sim.lastAngles[b];
+        wctx.beginPath();wctx.moveTo(X(sim.robot.x),Y(sim.robot.y));
+        wctx.lineTo(X(sim.robot.x+Math.cos(a)*z),Y(sim.robot.y+Math.sin(a)*z));wctx.stroke();
+      });
+    }
+    wctx.fillStyle="rgba(56,189,248,.75)";
+    for(const p of sim.particles){wctx.beginPath();wctx.arc(X(p.x),Y(p.y),2.4,0,2*Math.PI);wctx.fill();}
+    drawRobot(wctx,X,Y,est,"#f472b6",5);
+    drawRobot(wctx,X,Y,sim.robot,"#fbbf24",6);
+  }
+  if(mctx){
+    const W=mapCanvas.width,H=mapCanvas.height,sx=W/WORLD_W,sy=H/WORLD_H;
+    const X=v=>v*sx,Y=v=>H-v*sy;
+    mctx.clearRect(0,0,W,H);
+    for(let j=0;j<GH;j++)for(let i=0;i<GW;i++){
+      const l=best.grid[j*GW+i],p=logOddsToProb(l);
+      if(Math.abs(l)<=0.05)mctx.fillStyle="#1e293b";
+      else if(p>0.5){const t=(p-0.5)*2;mctx.fillStyle="rgb("+Math.round(90+165*t)+","+Math.round(140+90*t)+",60)";}
+      else{const t=(0.5-p)*2;mctx.fillStyle="rgb("+Math.round(30-10*t)+","+Math.round(50+30*t)+","+Math.round(90+60*t)+")";}
+      mctx.fillRect(i*CELL*sx,H-(j+1)*CELL*sy,CELL*sx+0.5,CELL*sy+0.5);
+    }
+    drawRobot(mctx,X,Y,best,"#a3e635",6);
+  }
+}
+function updateStats(){
+  const est=weightedPose(sim.particles),best=bestParticle(),ms=mapStats(best.grid);
+  $("stStep").innerHTML=sim.step+" <small>/ "+fmt(sim.t,1)+" s</small>";
+  $("stErr").innerHTML=fmt(Math.hypot(est.x-sim.robot.x,est.y-sim.robot.y),3)+" <small>m</small>";
+  $("stHerr").innerHTML=fmt(Math.abs(wrapAngle(est.th-sim.robot.th))*180/Math.PI,1)+" <small>°</small>";
+  $("stEss").innerHTML=fmt(sim.ess,1)+" <small>/ "+sim.particles.length+"</small>";
+  $("stWmax").textContent=fmt(sim.wmax*100,1)+"%";
+  $("stResample").textContent=sim.resamples;
+  $("stKnown").textContent=fmt(ms.knownRatio*100,1)+"%";
+  $("stEntropy").textContent=fmt(ms.entropy,3);
+  $("essFill").style.width=Math.max(0,Math.min(100,sim.ess/sim.particles.length*100))+"%";
+}
+function refresh(){draw();updateStats();}
+function manual(v,w){sim.manual={v:v,w:w,until:sim.t+1.2};$("autoChk").checked=false;sim.params.auto=false;}
+function bindUI(){
+  $("nSel").addEventListener("change",e=>{sim.params.n=parseInt(e.target.value,10);resetSim();refresh();});
+  $("beamSel").addEventListener("change",e=>{sim.params.beams=parseInt(e.target.value,10);});
+  $("motionRange").addEventListener("input",e=>{sim.params.motionNoise=parseFloat(e.target.value);syncLabels();});
+  $("lidarRange").addEventListener("input",e=>{sim.params.lidarSigma=parseFloat(e.target.value);syncLabels();});
+  $("initRange").addEventListener("input",e=>{sim.params.initStd=parseFloat(e.target.value);syncLabels();});
+  $("speedRange").addEventListener("input",syncLabels);
+  $("autoChk").addEventListener("change",e=>{sim.params.auto=e.target.checked;});
+  $("showBeams").addEventListener("change",draw);
+  $("fwdBtn").addEventListener("click",()=>manual(0.75,0));
+  $("leftBtn").addEventListener("click",()=>manual(0.25,0.9));
+  $("rightBtn").addEventListener("click",()=>manual(0.25,-0.9));
+  $("stopBtn").addEventListener("click",()=>manual(0,0));
+  $("pauseBtn").addEventListener("click",()=>{sim.running=!sim.running;$("pauseBtn").textContent=sim.running?"⏸ 暫停":"▶ 繼續";});
+  $("stepBtn").addEventListener("click",()=>{stepSim();refresh();});
+  $("kidnapBtn").addEventListener("click",()=>{kidnap();refresh();});
+  $("resetBtn").addEventListener("click",()=>{resetSim(sim.seed+1);refresh();});
+  document.addEventListener("keydown",e=>{
+    if(e.key==="ArrowUp")manual(0.75,0);
+    else if(e.key==="ArrowLeft")manual(0.25,0.9);
+    else if(e.key==="ArrowRight")manual(0.25,-0.9);
+    else if(e.key==="ArrowDown")manual(-0.4,0);
+  });
+}
+resetSim();bindUI();syncLabels();refresh();
+if(typeof requestAnimationFrame==="function"){
+  let last=0;
+  const loop=ts=>{
+    if(sim.running&&ts-last>110){
+      last=ts;const n=parseInt($("speedRange").value,10)||1;
+      for(let i=0;i<n;i++)stepSim();
+      refresh();
+    }
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+window.__app={
+  mulberry32:mulberry32,makeGauss:makeGauss,wrapAngle:wrapAngle,
+  buildTrueMap:buildTrueMap,TRUE_MAP:TRUE_MAP,cellIndex:cellIndex,
+  raycast:raycast,raycastTrue:raycastTrue,raycastGrid:raycastGrid,
+  logOddsToProb:logOddsToProb,probToLogOdds:probToLogOdds,
+  updateGridWithScan:updateGridWithScan,scanLogLikelihood:scanLogLikelihood,scanMatchPose:scanMatchPose,
+  effectiveSampleSize:effectiveSampleSize,systematicResample:systematicResample,
+  sampleMotion:sampleMotion,normalizeWeights:normalizeWeights,weightedPose:weightedPose,
+  beamAngles:beamAngles,resetSim:resetSim,stepSim:stepSim,takeScan:takeScan,
+  resampleParticles:resampleParticles,bestParticle:bestParticle,mapStats:mapStats,
+  kidnap:kidnap,sim:sim,GW:GW,GH:GH,CELL:CELL,MAX_RANGE:MAX_RANGE,WAYPOINTS:WAYPOINTS
+};
+</script>
+</body>
+</html>
